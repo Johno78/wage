@@ -554,6 +554,7 @@
     margin-top:10px;
   }
   footer button:hover{border-color:var(--amber);color:var(--amber);}
+  footer button + button{margin-left:8px;}
 
   @media (max-width:420px){
     .day-fields{gap:8px;}
@@ -707,6 +708,7 @@
     Numbers only, nothing personal stored beyond your own browser.
     <br>
     <button id="resetBtn">Reset to blank week</button>
+    <button id="resetPeriodBtn">Clear whole pay period</button>
   </footer>
 </div>
 
@@ -874,6 +876,56 @@
   }
   function fmtDateUTC(d, opts){
     return d.toLocaleDateString("en-GB", { timeZone:"UTC", ...opts });
+  }
+
+  // ---- Each pay period is saved separately -------------------------------
+  // Shifts and extras (OT, bank hol, minus hours) belong to one 4-week period.
+  // Moving to a different period stashes the current one and loads that
+  // period's own data, or a blank period if nothing has been entered yet, so
+  // old shifts can never carry over into a new period by accident.
+  const PERIOD_FIELDS = ["periodWeeks","currentWeekIndex","overtimeHours","sundayOvertimeHours","bankHolidayPay","minusHours"];
+  function blankWeek(){
+    const w = JSON.parse(JSON.stringify(DEFAULTS));
+    DAY_NAMES.forEach(n => w[n].mode = "off");
+    return w;
+  }
+  function blankPeriodData(){
+    return { periodWeeks:[blankWeek(),blankWeek(),blankWeek(),blankWeek()], currentWeekIndex:0,
+             overtimeHours:0, sundayOvertimeHours:0, bankHolidayPay:0, minusHours:0 };
+  }
+  function periodKeyFor(dateObj){
+    return computePayPeriod(dateObj).start.toISOString().slice(0,10);
+  }
+  function stashActivePeriod(){
+    if(!state.activePeriodKey) return;
+    state.periods = state.periods || {};
+    const d = {};
+    PERIOD_FIELDS.forEach(f => d[f] = state[f]);
+    state.periods[state.activePeriodKey] = JSON.parse(JSON.stringify(d));
+  }
+  function activatePeriod(key){
+    state.periods = state.periods || {};
+    if(state.activePeriodKey === key) return;
+    stashActivePeriod();
+    const d = state.periods[key] || blankPeriodData();
+    PERIOD_FIELDS.forEach(f => state[f] = JSON.parse(JSON.stringify(d[f] ?? blankPeriodData()[f])));
+    state.periodWeeks.forEach(week => DAY_NAMES.forEach(n => {
+      week[n] = migrateDay(week[n] || blankWeek()[n]);
+    }));
+    if(!(state.currentWeekIndex >= 0 && state.currentWeekIndex < 4)) state.currentWeekIndex = 0;
+    delete state.periods[key]; // while active, the live copy is the top-level fields
+    state.activePeriodKey = key;
+    overtimeHoursInput.value = state.overtimeHours || 0;
+    sundayOvertimeHoursInput.value = state.sundayOvertimeHours || 0;
+    bankHolidayPayInput.value = state.bankHolidayPay || 0;
+    minusHoursInput.value = state.minusHours || 0;
+  }
+  function onPeriodChange(){
+    activatePeriod(periodKeyFor(referenceDateForPeriod()));
+    document.getElementById("extrasBody").classList.toggle("open", extrasHaveValues());
+    refreshExtrasToggleLabel();
+    renderPayPeriod();
+    render();
   }
 
   function paidClockTimes(day){
@@ -1204,12 +1256,19 @@
     render();
   });
 
+  document.getElementById("resetPeriodBtn").addEventListener("click", ()=>{
+    if(!confirm("Clear all 4 weeks and extras for this pay period?")) return;
+    const d = blankPeriodData();
+    PERIOD_FIELDS.forEach(f => state[f] = d[f]);
+    overtimeHoursInput.value = 0; sundayOvertimeHoursInput.value = 0;
+    bankHolidayPayInput.value = 0; minusHoursInput.value = 0;
+    refreshExtrasToggleLabel();
+    render();
+  });
+
   document.getElementById("weekStartInput").addEventListener("input", e=>{
     state.weekStart = e.target.value;
-    save();
-    renderPayPeriod();
-    renderWeekTabs();
-    renderPeriodTotal();
+    onPeriodChange();
   });
 
   function referenceDateForPeriod(){
@@ -1237,10 +1296,7 @@
     const iso = new Date().toISOString().slice(0,10);
     document.getElementById("weekStartInput").value = iso;
     state.weekStart = iso;
-    save();
-    renderPayPeriod();
-    renderWeekTabs();
-    renderPeriodTotal();
+    onPeriodChange();
   });
 
   document.getElementById("ppPrev").addEventListener("click", ()=>{
@@ -1249,10 +1305,7 @@
     const iso = d.toISOString().slice(0,10);
     document.getElementById("weekStartInput").value = iso;
     state.weekStart = iso;
-    save();
-    renderPayPeriod();
-    renderWeekTabs();
-    renderPeriodTotal();
+    onPeriodChange();
   });
 
   document.getElementById("ppNext").addEventListener("click", ()=>{
@@ -1261,10 +1314,7 @@
     const iso = d.toISOString().slice(0,10);
     document.getElementById("weekStartInput").value = iso;
     state.weekStart = iso;
-    save();
-    renderPayPeriod();
-    renderWeekTabs();
-    renderPeriodTotal();
+    onPeriodChange();
   });
 
   function buildSummaryText(){
@@ -1412,6 +1462,11 @@
     });
   })();
 
+  if(!state.activePeriodKey){
+    // First run after this update: existing shifts belong to the period being viewed.
+    state.activePeriodKey = periodKeyFor(referenceDateForPeriod());
+    state.periods = state.periods || {};
+  }
   render();
   renderPayPeriod();
   if(extrasHaveValues()){
